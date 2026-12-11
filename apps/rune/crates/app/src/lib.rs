@@ -183,6 +183,7 @@ mod fs_watch;
 mod fs_watch_tests;
 mod git;
 mod git_change_list;
+mod git_change_view;
 #[cfg(test)]
 mod git_change_list_tests;
 mod git_diff;

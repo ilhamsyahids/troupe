@@ -153,6 +153,10 @@ pub struct GitUi {
     pub diff_views: HashMap<String, WorkingDiffView>,
     /// The layout every diff view takes, saved for this device.
     pub diff_mode: crate::git_diff::SavedDiffMode,
+    /// Whether the Changes lists show flat or as a tree, saved for this device.
+    pub changes_view: crate::git_change_view::SavedChangesView,
+    /// The shut sections and tree folders, by [`crate::git_change_view::collapse_key`].
+    pub(crate) collapsed: HashSet<String>,
     /// The commit boxes of the Git tabs on other working copies than the panel's (a
     /// worktree), by normalized working copy path: each Git tab keeps its own message (`useGitActions` per
     /// `GitPanel`). The panel's box is `summary`, `description` and `amend`.
@@ -550,6 +554,7 @@ impl State {
             self.git_step(Event::DiffStatDue(cwd));
         }
         let cwd = self.git_cwd()?;
+        self.read_changes_view();
         // The project takes its own folder's branch even while the panel shows a worktree.
         let folder = self.active_project().and_then(|p| p.path.clone()).filter(|p| !p.is_empty());
         let fresh = matches!(&self.git.read, Some((read, at)) if *read == cwd && self.now - at < POLL_SECS);

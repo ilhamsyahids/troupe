@@ -38,7 +38,7 @@ pub fn changes_panel(s: &State, t: &'static Tokens, touch: bool) -> El {
         .child(crate::git_history_view::history_section(s, t, &cwd))
 }
 
-/// The header's actions: the branch button and the stash menu.
+/// The header's actions: the branch button, the list/tree toggle and the stash menu.
 pub fn header_actions(s: &State, t: &'static Tokens, layer: &mut Vec<El>) -> Vec<El> {
     let Some(cwd) = s.git_cwd() else {
         return Vec::new();
@@ -50,7 +50,11 @@ pub fn header_actions(s: &State, t: &'static Tokens, layer: &mut Vec<El>) -> Vec
 /// surface has its own menu ids, so a panel and a tab on screen together never show a menu
 /// twice and each menu anchors to, and returns focus to, the trigger pressed.
 fn surface_actions(s: &State, t: &'static Tokens, layer: &mut Vec<El>, cwd: &str, in_tab: bool) -> Vec<El> {
-    vec![branch_button(s, t, cwd, layer, in_tab), stash_menu(s, t, cwd, layer, in_tab)]
+    vec![
+        branch_button(s, t, cwd, layer, in_tab),
+        crate::git_change_view::view_toggle(s, t, in_tab),
+        stash_menu(s, t, cwd, layer, in_tab),
+    ]
 }
 
 /// The commit button's label.

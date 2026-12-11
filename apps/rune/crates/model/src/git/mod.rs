@@ -15,6 +15,7 @@
 
 pub mod graph;
 pub mod selection;
+pub mod tree;
 mod selectors;
 mod tasks;
 

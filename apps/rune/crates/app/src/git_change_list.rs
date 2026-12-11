@@ -8,11 +8,13 @@ use std::rc::Rc;
 
 use model::git::StatusDetail;
 use model::git::selection::{ClickMods, Selection};
+use model::git::tree::{self, ViewMode};
 use rune::{El, Tx, col};
 use theme::Tokens;
 use ui::git::{self as parts, RowState};
 
 use crate::State;
+use crate::git_change_view::collapse_key;
 
 /// The side panel's (and the phone sheet's) selection key; a Git tab keys its own by tab id.
 pub(crate) const PANEL: &str = "panel";
@@ -114,92 +116,123 @@ impl State {
     }
 }
 
-pub(crate) fn change_list(s: &State, t: &'static Tokens, cwd: &str, touch: bool, tab: Option<&str>) -> El {
-    let (staged, unstaged) = lists(s, cwd);
+/// A file row's stage, unstage or discard buttons; each acts on the selection the row is in.
+fn file_actions(t: &'static Tokens, kp: &str, cwd: &str, surface: &str, path: &str, staged: bool, busy: bool, size: f32) -> Vec<El> {
+    if staged {
+        let unstage = parts::action(t, "Minus", "Unstage changes", size, busy, false).key(format!("{kp}unstage-{path}")).on_press({
+            let (cwd, path, surface) = (cwd.to_owned(), path.to_owned(), surface.to_owned());
+            move |s: &mut State| s.git_index(false, cwd.clone(), s.git_targets(&surface, &cwd, &path, true), Some(surface.clone()))
+        });
+        return vec![unstage];
+    }
+    let discard = parts::action(t, "RotateCcw", "Discard changes", size, busy, true).key(format!("{kp}discard-{path}")).on_press({
+        let (cwd, path, surface) = (cwd.to_owned(), path.to_owned(), surface.to_owned());
+        move |s: &mut State| {
+            let targets = s.git_targets(&surface, &cwd, &path, false);
+            s.git_request_discard_in(&surface, cwd.clone(), targets)
+        }
+    });
+    let stage = parts::action(t, "Plus", "Stage changes", size, busy, false).key(format!("{kp}stage-{path}")).on_press({
+        let (cwd, path, surface) = (cwd.to_owned(), path.to_owned(), surface.to_owned());
+        move |s: &mut State| s.git_index(true, cwd.clone(), s.git_targets(&surface, &cwd, &path, false), Some(surface.clone()))
+    });
+    vec![discard, stage]
+}
+
+/// The buttons of a section header (`what` empty) or a tree folder: they act on `files`.
+fn group_actions(t: &'static Tokens, kp: &str, what: &str, cwd: &str, surface: &str, files: &[String], staged: bool, busy: bool, size: f32) -> Vec<El> {
+    let (scope, key) = if what.is_empty() { ("all changes".to_owned(), "all".to_owned()) } else { ("changes in folder".to_owned(), format!("dir-{what}")) };
+    if staged {
+        let all = files.to_vec();
+        let unstage = parts::action(t, "Minus", &format!("Unstage {scope}"), size, busy, false).key(format!("{kp}unstage-{key}")).on_press({
+            let (cwd, surface) = (cwd.to_owned(), surface.to_owned());
+            move |s: &mut State| s.git_index(false, cwd.clone(), all.clone(), Some(surface.clone()))
+        });
+        return vec![unstage];
+    }
+    let (discard_all, stage_all) = (files.to_vec(), files.to_vec());
+    let discard = parts::action(t, "RotateCcw", &format!("Discard {scope}"), size, busy, true).key(format!("{kp}discard-{key}")).on_press({
+        let (cwd, surface) = (cwd.to_owned(), surface.to_owned());
+        move |s: &mut State| s.git_request_discard_in(&surface, cwd.clone(), discard_all.clone())
+    });
+    let stage = parts::action(t, "Plus", &format!("Stage {scope}"), size, busy, false).key(format!("{kp}stage-{key}")).on_press({
+        let (cwd, surface) = (cwd.to_owned(), surface.to_owned());
+        move |s: &mut State| s.git_index(true, cwd.clone(), stage_all.clone(), Some(surface.clone()))
+    });
+    vec![discard, stage]
+}
+
+/// One section (Staged or Changes): its header, which opens and shuts it, then its rows as a
+/// flat list or a folder tree.
+#[allow(clippy::too_many_arguments)]
+fn section(s: &State, t: &'static Tokens, cwd: &str, touch: bool, tab: Option<&str>, kp: &str, staged: bool, files: &[&StatusDetail]) -> El {
     let busy = s.git.busy();
     let surface = surface_of(tab);
-    let active = |path: &str, staged: bool| row_state(s, &surface, cwd, path, staged);
     let size = if touch { 16.0 } else { 13.0 };
+    let side = if staged { "staged" } else { "unstaged" };
+    let shut_key = collapse_key(&surface, staged, None);
+    let shut = s.git_collapsed(&shut_key);
+    let all: Vec<String> = files.iter().map(|f| f.path.clone()).collect();
+    let actions = if files.is_empty() { Vec::new() } else { group_actions(t, kp, "", cwd, &surface, &all, staged, busy, 13.0) };
+    let label = if staged { "Staged" } else { "Changes" };
+    let header = parts::section_header(t, label, files.len(), s.git_selection_count(&surface, cwd, staged), shut, actions)
+        .key(format!("{kp}{side}-header"))
+        .on_press(move |s: &mut State| s.toggle_git_collapsed(shut_key.clone()));
+    let mut out = col().w_full().child(header);
+    if shut {
+        return out;
+    }
+    if files.is_empty() && !staged {
+        let error = s.git.cache.errors(cwd).status;
+        return out.child(parts::empty_changes(t, error.as_deref()));
+    }
+    let status_of = |path: &str| files.iter().find(|f| f.path == path).map_or("modified", |f| f.status.as_str());
+    match s.git.changes_view.mode {
+        ViewMode::List => {
+            let order: Rc<[String]> = all.into();
+            for file in files {
+                let path = file.path.clone();
+                let state = row_state(s, &surface, cwd, &path, staged);
+                out = out.child(
+                    parts::file_row(t, &path, &file.status, state, touch, file_actions(t, kp, cwd, &surface, &path, staged, busy, size))
+                        .key(format!("{kp}{side}-{path}"))
+                        .on_press(press_row(tab, cwd, path, staged, order.clone())),
+                );
+            }
+        }
+        ViewMode::Tree => {
+            let rows = tree::rows(files.iter().map(|f| f.path.as_str()), &|dir: &str| s.git_collapsed(&collapse_key(&surface, staged, Some(dir))));
+            let order: Rc<[String]> = tree::shown_files(&rows).into();
+            for r in rows {
+                out = out.child(match r {
+                    tree::Row::Folder { path, name, depth, collapsed, files } => {
+                        let actions = group_actions(t, kp, &path, cwd, &surface, &files, staged, busy, size);
+                        let key = collapse_key(&surface, staged, Some(&path));
+                        parts::folder_row(t, &path, &name, depth, collapsed, touch, actions)
+                            .key(format!("{kp}{side}-dir-{path}"))
+                            .on_press(move |s: &mut State| s.toggle_git_collapsed(key.clone()))
+                    }
+                    tree::Row::File { path, name, depth } => {
+                        let state = row_state(s, &surface, cwd, &path, staged);
+                        let actions = file_actions(t, kp, cwd, &surface, &path, staged, busy, size);
+                        parts::tree_file_row(t, &path, &name, depth, status_of(&path), state, touch, actions)
+                            .key(format!("{kp}{side}-{path}"))
+                            .on_press(press_row(tab, cwd, path, staged, order.clone()))
+                    }
+                });
+            }
+        }
+    }
+    out
+}
+
+pub(crate) fn change_list(s: &State, t: &'static Tokens, cwd: &str, touch: bool, tab: Option<&str>) -> El {
+    let (staged, unstaged) = lists(s, cwd);
     // The Git tab's rows keep keys of their own beside the side panel's.
     let kp = if tab.is_some() { "git-tab-" } else { "git-" };
     let mut list = col().key(format!("{kp}change-list")).w_full().px(8.0).pb(8.0).gap(8.0);
     if !staged.is_empty() {
-        let all: Rc<[String]> = staged.iter().map(|f| f.path.clone()).collect();
-        let unstage_all = parts::action(t, "Minus", "Unstage all changes", 13.0, busy, false)
-            .key(format!("{kp}unstage-all"))
-            .on_press({
-                let (cwd, all, surface) = (cwd.to_owned(), all.clone(), surface.clone());
-                move |s: &mut State| s.git_index(false, cwd.clone(), all.to_vec(), Some(surface.clone()))
-            });
-        let header = parts::section_header(t, "Staged", staged.len(), s.git_selection_count(&surface, cwd, true), vec![unstage_all]);
-        let mut section = col().w_full().child(header);
-        for file in &staged {
-            let path = file.path.clone();
-            let unstage = parts::action(t, "Minus", "Unstage changes", size, busy, false)
-                .key(format!("{kp}unstage-{path}"))
-                .on_press({
-                    let (cwd, path, surface) = (cwd.to_owned(), path.clone(), surface.clone());
-                    move |s: &mut State| s.git_index(false, cwd.clone(), s.git_targets(&surface, &cwd, &path, true), Some(surface.clone()))
-                });
-            let state = active(&path, true);
-            section = section.child(
-                parts::file_row(t, &file.path, &file.status, state, touch, vec![unstage])
-                    .key(format!("{kp}staged-{path}"))
-                    .on_press(press_row(tab, cwd, path, true, all.clone())),
-            );
-        }
-        list = list.child(section);
+        list = list.child(section(s, t, cwd, touch, tab, kp, true, &staged));
     }
-    let mut actions = Vec::new();
-    let all: Rc<[String]> = unstaged.iter().map(|f| f.path.clone()).collect();
-    if !unstaged.is_empty() {
-        let (discard, stage) = (all.clone(), all.clone());
-        actions.push(
-            parts::action(t, "RotateCcw", "Discard all changes", 13.0, busy, true)
-                .key(format!("{kp}discard-all"))
-                .on_press({
-                    let (cwd, surface) = (cwd.to_owned(), surface.clone());
-                    move |s: &mut State| s.git_request_discard_in(&surface, cwd.clone(), discard.to_vec())
-                }),
-        );
-        actions.push(
-            parts::action(t, "Plus", "Stage all changes", 13.0, busy, false)
-                .key(format!("{kp}stage-all"))
-                .on_press({
-                    let (cwd, surface) = (cwd.to_owned(), surface.clone());
-                    move |s: &mut State| s.git_index(true, cwd.clone(), stage.to_vec(), Some(surface.clone()))
-                }),
-        );
-    }
-    let header = parts::section_header(t, "Changes", unstaged.len(), s.git_selection_count(&surface, cwd, false), actions);
-    let mut section = col().w_full().child(header);
-    if unstaged.is_empty() {
-        let error = s.git.cache.errors(cwd).status;
-        section = section.child(parts::empty_changes(t, error.as_deref()));
-    }
-    for file in &unstaged {
-        let path = file.path.clone();
-        let discard = parts::action(t, "RotateCcw", "Discard changes", size, busy, true)
-            .key(format!("{kp}discard-{path}"))
-            .on_press({
-                let (cwd, path, surface) = (cwd.to_owned(), path.clone(), surface.clone());
-                move |s: &mut State| {
-                    let targets = s.git_targets(&surface, &cwd, &path, false);
-                    s.git_request_discard_in(&surface, cwd.clone(), targets)
-                }
-            });
-        let stage = parts::action(t, "Plus", "Stage changes", size, busy, false)
-            .key(format!("{kp}stage-{path}"))
-            .on_press({
-                let (cwd, path, surface) = (cwd.to_owned(), path.clone(), surface.clone());
-                move |s: &mut State| s.git_index(true, cwd.clone(), s.git_targets(&surface, &cwd, &path, false), Some(surface.clone()))
-            });
-        let state = active(&path, false);
-        section = section.child(
-            parts::file_row(t, &file.path, &file.status, state, touch, vec![discard, stage])
-                .key(format!("{kp}unstaged-{path}"))
-                .on_press(press_row(tab, cwd, path, false, all.clone())),
-        );
-    }
-    list.child(section)
+    list.child(section(s, t, cwd, touch, tab, kp, false, &unstaged))
 }

@@ -89,8 +89,23 @@ pub enum RowState {
 
 /// `FileItem`: the file glyph, the name and its folder, the hover actions and the letter.
 pub fn file_row(t: &Tokens, path: &str, status: &str, state: RowState, touch: bool, actions: Vec<El>) -> El {
-    let c = &t.colors;
     let (name, dir) = split_path(path);
+    file_row_in(t, path, name, dir, 0, status, state, touch, actions)
+}
+
+/// The tree view's file row: the name alone, set in by `depth` folder levels.
+pub fn tree_file_row(t: &Tokens, path: &str, name: &str, depth: usize, status: &str, state: RowState, touch: bool, actions: Vec<El>) -> El {
+    file_row_in(t, path, name, "", depth, status, state, touch, actions)
+}
+
+/// How far a tree row at `depth` sits in: one 16 px step per folder level.
+pub fn indent(depth: usize) -> f32 {
+    8.0 + 16.0 * depth as f32
+}
+
+#[allow(clippy::too_many_arguments)]
+fn file_row_in(t: &Tokens, path: &str, name: &str, dir: &str, depth: usize, status: &str, state: RowState, touch: bool, actions: Vec<El>) -> El {
+    let c = &t.colors;
     let mut names = row()
         .grow(1.0)
         .min_w(0.0)
@@ -115,7 +130,8 @@ pub fn file_row(t: &Tokens, path: &str, status: &str, state: RowState, touch: bo
         .w_full()
         .min_w(0.0)
         .gap(8.0)
-        .px(8.0)
+        .pl(indent(depth))
+        .pr(8.0)
         .items_center()
         .radius(6.0)
         .focusable(true)
@@ -133,6 +149,41 @@ pub fn file_row(t: &Tokens, path: &str, status: &str, state: RowState, touch: bo
     }
 }
 
+/// The tree view's folder row: a chevron, the folder glyph, the (compacted) name and the
+/// hover actions, which act on every file under the folder. Pressing it opens or shuts it.
+pub fn folder_row(t: &Tokens, path: &str, name: &str, depth: usize, collapsed: bool, touch: bool, actions: Vec<El>) -> El {
+    let c = &t.colors;
+    let tools = row().gap(2.0).items_center().group_opacity(if touch { 1.0 } else { 0.0 }, 1.0).children(actions);
+    let r = row()
+        .role("button")
+        .label(path.to_owned())
+        .expanded(!collapsed)
+        .w_full()
+        .min_w(0.0)
+        .gap(6.0)
+        .pl(indent(depth))
+        .pr(8.0)
+        .items_center()
+        .radius(6.0)
+        .focusable(true)
+        .focus_ring(2.0, 0.0, c.focus_ring)
+        .hover_group()
+        .hover(c.foreground.alpha(0.03))
+        .child(icon(glyph(if collapsed { "ChevronRight" } else { "ChevronDown" }), 11.0).color(c.muted_foreground).a11y_hidden())
+        .child(icon(glyph(if collapsed { "Folder" } else { "FolderOpen" }), 14.0).color(c.muted_foreground).a11y_hidden())
+        .child(
+            text(name.to_owned())
+                .font(sans(12.0, 400.0, 16.0))
+                .color(c.secondary_foreground)
+                .single_line()
+                .truncate()
+                .grow(1.0)
+                .min_w(0.0),
+        )
+        .child(tools);
+    if touch { r.min_h(44.0).py(4.0) } else { r.h(28.0) }
+}
+
 fn ink(t: &Tokens, state: RowState) -> rune::Color {
     match state {
         RowState::Idle => t.colors.secondary_foreground,
@@ -141,16 +192,23 @@ fn ink(t: &Tokens, state: RowState) -> rune::Color {
 }
 
 /// `SectionHeader`: a chevron, the label, the count, `· N selected`, then its actions.
-pub fn section_header(t: &Tokens, label: &str, count: usize, selected: usize, actions: Vec<El>) -> El {
+/// Pressing it opens or shuts the section; the chevron points right while it is shut.
+pub fn section_header(t: &Tokens, label: &str, count: usize, selected: usize, collapsed: bool, actions: Vec<El>) -> El {
     let c = &t.colors;
     let mut r = row()
+        .role("button")
+        .label(label.to_owned())
+        .expanded(!collapsed)
+        .focusable(true)
+        .focus_ring(2.0, 0.0, c.focus_ring)
+        .radius(6.0)
         .h(32.0)
         .w_full()
         .pl(8.0)
         .pr(4.0)
         .gap(6.0)
         .items_center()
-        .child(icon(glyph("ChevronDown"), 11.0).color(c.muted_foreground))
+        .child(icon(glyph(if collapsed { "ChevronRight" } else { "ChevronDown" }), 11.0).color(c.muted_foreground).a11y_hidden())
         .child(text(label.to_owned()).font(sans(MICRO, 500.0, 16.0)).color(c.muted_foreground).single_line())
         .child(text(count.to_string()).font(sans(MICRO, 400.0, 16.0)).color(c.muted_foreground));
     if selected > 1 {
